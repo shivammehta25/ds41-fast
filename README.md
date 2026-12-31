@@ -1,5 +1,7 @@
 # ds41-fast ⚡
 
+> **TP2 deployment fork** · [Example settings](dummy.conf) · [Branch and update guide](AGENTS.md). This branch adds optional expert memory headroom, a local head with opt-in private binding and a larger default reply budget. The benchmark tables below are upstream results.
+
 **Run [DeepSeek-V4.1-Flash-1214](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214) on one to four NVIDIA DGX Sparks: original weights, lossless, with or without a switch.**
 
 There is no framework underneath. A custom C++/CUDA engine runs the model, the Sparks talk to each other over 200G RoCE, and a small Rust server speaks the OpenAI and Anthropic APIs. One or two Sparks keep the most used experts in RAM and read the others from the SSD.
