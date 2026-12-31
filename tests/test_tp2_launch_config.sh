@@ -10,6 +10,8 @@ cp dummy.conf "$conf"
 out=$(preview)
 [[ "$out" == *"127.0.0.1:8888"* && "$out" != *"--allow-remote-bind"* ]]
 [[ "$out" == *"DS41_TP2_EXTRA_HEADROOM_MIB=6144"* ]]
+sed 's/^# DS41_/DS41_/' dummy.conf >"$conf"
+preview >/dev/null
 for ip in 0.0.0.0 192.0.2.1 10.0.0.3; do
     sed "s/DS41_TP2_HTTP_IP=.*/DS41_TP2_HTTP_IP=$ip/" dummy.conf >"$conf"
     reject
