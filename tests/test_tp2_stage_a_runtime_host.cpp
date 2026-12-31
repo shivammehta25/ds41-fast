@@ -28,6 +28,7 @@
 #include "ds41_pack.h"
 #include "ds41_startup_agree.hpp"
 #include "ds41_tp4_runtime.hpp"
+#include "../src/runtime/tp2_extra_headroom.cuh"
 
 #include <algorithm>
 #include <array>
@@ -728,6 +729,15 @@ static void test_budget_counts_engram_buffers() {
             }
         }
     }
+    {
+        uint64_t mib = 17;
+        REQ_CHECK(ds41::tp2_reserve::parse(nullptr, mib) && mib == 0);
+        REQ_CHECK(ds41::tp2_reserve::parse("0", mib) && mib == 0);
+        REQ_CHECK(ds41::tp2_reserve::parse("65536", mib) && mib == 65536);
+        for (const auto* text : {"", "01", "-1", "1.5", "6144M", "65537", "99999999999999999999"})
+            REQ_CHECK(!ds41::tp2_reserve::parse(text, mib));
+        REQ_CHECK(ds41::tp2_reserve::parse("6144", mib) && mib == 6144);
+    }
     // At the launcher's 3072 + 512 MiB floor the exact common total must stay the same, also with rotation or a retry without it.
     for (const int world : {1, 2}) for (const uint32_t writable : {0u, 8u}) {
         if (world == 2 && writable) continue;
@@ -753,6 +763,18 @@ static void test_budget_counts_engram_buffers() {
         const auto total = sa::solve_common_auto_total_slots(now.data(), world, profile, writable);
         REQ_CHECK(total == sa::solve_common_auto_total_slots(old.data(), world, profile, writable));
         REQ_CHECK(total > sa::solve_common_auto_total_slots(raised.data(), world, profile, writable));
+        if (world == 2) {
+            auto adjusted = now;
+            ds41::tp2_reserve::apply(adjusted[0], 0);
+            REQ_CHECK(total == sa::solve_common_auto_total_slots(adjusted.data(), world, profile, writable));
+            for (int rank = 0; rank < world; ++rank) {
+                ds41::tp2_reserve::apply(adjusted[rank], 6144);
+                REQ_CHECK(adjusted[rank].target_headroom_mib == now[rank].target_headroom_mib + 6144);
+                REQ_CHECK(adjusted[rank].min_free_ram_mib == now[rank].min_free_ram_mib);
+            }
+            const auto reduced = sa::solve_common_auto_total_slots(adjusted.data(), world, profile, writable);
+            REQ_CHECK(reduced > 0 && reduced < total);
+        }
     }
     // With DS41_TP1_ROTATE_SLOTS, 8 slots of each layer lie in slabs of their own. The slabs of the layers are shorter, so others of them
     // fit into the display memory. An automatic plan knows that. A fixed cap that starts without these slots may not start with them:

@@ -2890,6 +2890,12 @@ bool Ds41Tp4Runtime::init_nvme_offload(std::string* err_out) {
     (void)without_rotation_if(ds41::tp2::rotate_slots_refusal(writable, compact_file, prefill_stream, no_lock_limit));
 
     const char* env_avg_cap = std::getenv("DS41_TP2_AVG_CAP");
+    uint64_t extra_mib = 0;
+    if (!ds41::tp2_reserve::parse(std::getenv("DS41_TP2_EXTRA_HEADROOM_MIB"), extra_mib) ||
+        (extra_mib && (weights_->world_size() != 2 || !tp2_stage_a::is_tp2_avg_cap_auto(env_avg_cap)))) {
+        if (err_out) *err_out = "DS41_TP2_EXTRA_HEADROOM_MIB must be 0..65536 and requires TP=2 with DS41_TP2_AVG_CAP=auto";
+        return false;
+    }
     uint32_t total_slots = 0u;
     const uint64_t auto_headroom_mib = tp2_stage_a::auto_headroom_mib(weights_->world_size(), sort_slots) -
         (engram_.startup_spare_bytes ? uint64_t{engram_.startup_spare_bytes(cfg_.max_batch_tokens)} >> 20 : 0ULL);
@@ -2910,6 +2916,13 @@ bool Ds41Tp4Runtime::init_nvme_offload(std::string* err_out) {
                 is_mode_a ? tp2_display_carveout_.remaining_bytes() : 0ULL, resident_slot_bytes,
                 auto_headroom_mib, offload_spec.min_layer_cap, default_avg_cap};
             own_budget.reserve_startup(whole_pages + engram_later_bytes, dense_free_mib(avail_mib));
+            // Apply after startup adjustments and before consensus. Never raise
+            // the admission or watchdog thresholds to reserve expert memory.
+            if (extra_mib) {
+                ds41::tp2_reserve::apply(own_budget, extra_mib);
+                std::fprintf(stderr, "[ds41_tp2] rank=%d extra expert headroom=%llu MiB\n",
+                             weights_->rank(), static_cast<unsigned long long>(extra_mib));
+            }
             std::array<tp2_stage_a::AutoSlotBudget, kWorldSize> budgets{};
             budgets[0]       = own_budget;
             int budget_ranks = 1;

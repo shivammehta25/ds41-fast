@@ -11,6 +11,7 @@
 // ============================================================================
 
 #include "ds41_tp4_runtime.hpp"
+#include "runtime/tp2_extra_headroom.cuh"
 #include "ds41_arm64_wfet.hpp"
 #include "ds41_host_pretouch.hpp"
 #include "ds41_fork_slot_reserve.hpp"
