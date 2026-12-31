@@ -37,7 +37,7 @@ use std::time::{Duration, Instant};
 static NEXT_REQ_ID: AtomicU64 = AtomicU64::new(1000);
 static NEXT_SEED_SEQ: AtomicU64 = AtomicU64::new(1);
 static SHUTDOWN_REQUESTED: AtomicBool = AtomicBool::new(false);
-const DEFAULT_MAX_TOKENS: i32 = 8192;
+const DEFAULT_MAX_TOKENS: i32 = MAX_TOKENS_CAP;
 const MAX_TOKENS_CAP: i32 = 131_072;
 const PEER_CHECK_INTERVAL: Duration = Duration::from_millis(250);
 const METRICS_REFRESH_INTERVAL: Duration = Duration::from_millis(250);
@@ -10218,7 +10218,7 @@ You MUST strictly follow the above defined tool name and parameter schemas to in
             let id = NEXT_REQ_ID.fetch_add(1, Ordering::Relaxed);
             let mut params = parse_chat_req_params(&root, id).unwrap();
             if expected == 5 {
-                assert_eq!(params.max_tokens, 8192);
+                assert_eq!(params.max_tokens, 131072);
             }
             let stream = submit_chat(&engine, &root, &mut params, vec![0; 27], Vec::new(), ffi::Ds41SubmitOpts::default()).unwrap();
             assert_eq!(params.max_tokens, expected);
@@ -11530,7 +11530,7 @@ You MUST strictly follow the above defined tool name and parameter schemas to in
             r#"{"seed":18446744073709551615,"top_k":-1}"#,
         ).unwrap(), 1).unwrap();
         assert_eq!((params.seed, params.top_k), (u64::MAX, 0));
-        assert_eq!((params.temperature, params.max_tokens, params.reasoning_effort), (1.0, 8192, 75));
+        assert_eq!((params.temperature, params.max_tokens, params.reasoning_effort), (1.0, 131072, 75));
         for malformed in ["{}{}", "01", "1.", "-.1", "1e+"] {
             assert!(parse_json(malformed).is_err());
         }
@@ -12601,7 +12601,7 @@ You MUST strictly follow the above defined tool name and parameter schemas to in
         let models_resp = handle_http_with_driver(&driver, &tok, "GET /v1/models HTTP/1.1\r\n\r\n");
         assert!(models_resp.starts_with("HTTP/1.1 200 OK"));
         assert!(models_resp.contains("\"owned_by\":\"ds41\""), "models_resp={models_resp}");
-        assert!(models_resp.contains(r#""max_output_tokens":131072,"default_output_tokens":8192}"#), "models_resp={models_resp}");
+        assert!(models_resp.contains(r#""max_output_tokens":131072,"default_output_tokens":131072}"#), "models_resp={models_resp}");
 
         let (mut tcp, mut cli) = socket_pair();
         let drv_srv = Arc::clone(&driver);
@@ -17345,10 +17345,10 @@ sys.stdout.buffer.write(out.tobytes())
 
     #[test]
     fn test_v072_anthropic_defaults_effort_and_stop_sequences() {
-        // 1. Anthropic missing max_tokens defaults to 8192 and temperature defaults to 1.0
+        // 1. Anthropic missing max_tokens defaults to 131072 and temperature defaults to 1.0
         let minimal = parse_json(r#"{"messages":[{"role":"user","content":"Hi"}]}"#).unwrap();
         let params = parse_anthropic_req_params(&minimal, 701, true, &mut Default::default()).unwrap();
-        assert_eq!(params.max_tokens, 8192);
+        assert_eq!(params.max_tokens, 131072);
         assert_eq!(params.temperature, 1.0);
 
         // 2. thinking.budget_tokens & output_config.effort mapping
@@ -17560,7 +17560,7 @@ sys.stdout.buffer.write(out.tobytes())
         let p_tp = parse_anthropic_req_params(&anth_top_p, 801, true, &mut Default::default()).unwrap();
         assert_eq!(p_tp.temperature, 1.0);
         assert_eq!(p_tp.top_p, 0.95);
-        assert_eq!(p_tp.max_tokens, 8192);
+        assert_eq!(p_tp.max_tokens, 131072);
 
         // 5. Stop sequence mid-tool-call reports stop/stop_sequence (not length/max_tokens).
         let tok = default_fallback_tokenizer();
