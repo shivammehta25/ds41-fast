@@ -8,7 +8,7 @@ SETTINGS="DS41_HOSTS DS41_PEERS DS41_PEERS_RAIL1 DS41_VERBS DS41_SERVE_BIN DS41_
   DS41_KV_PACKED_ONLY DS41_ENGRAM_SAFETY_FLOOR_MIB DS41_VISION DS41_VISION_PACK
   DS41_KV_TOKENS DS41_MAX_MODEL_LEN DS41_PORT DS41_MIN_FREE_MIB DS41_PREBOOT_COMPACT DS41_CUDA_LIB_DIR
   DS41_RUN_DIR DS41_HEALTH_TIMEOUT DS41_STOP_TIMEOUT DS41_SSH DS41_EXTRA_ARGS DS41_ENV DS41_TP3_SWITCHED
-  DS41_VERIFY_ENGRAM"
+  DS41_VERIFY_ENGRAM DS41_TP2_HTTP_IP"
 
 # With a full drive the server must still be stopped: if /tmp takes no file, temporary files (here-strings of bash too) go to the RAM disk of Linux.
 takes_file() { # <directory>
@@ -133,8 +133,11 @@ is_local_host() {
   esac
 }
 
-# A single host can be another machine, and user@host always means SSH.
-runs_locally() { [[ "$WORLD_SIZE" == 1 ]] && is_local_host "$1"; }
+# A literal localhost head on TP2 also runs locally. user@host always means SSH.
+runs_locally() {
+  if [[ "$WORLD_SIZE" == 2 && "${HOSTS[0]}" == localhost && "$1" == localhost ]]; then return 0; fi
+  [[ "$WORLD_SIZE" == 1 ]] && is_local_host "$1"
+}
 
 remote() {
   local host="$1" script="$2"; shift 2

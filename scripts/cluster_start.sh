@@ -16,7 +16,7 @@
 #   --glp-dual-model      Serve both stock (deepseek-v4.1-flash-1214) and Weightless GLP models at once (requires --glp).
 #   --glp-model-name NAME Model ID for the Weightless GLP model (implies --glp-dual-model, requires --glp; default: deepseek-v4.1-flash-1214-weightless).
 #   --max-slots N         Maximum resident slots 1..128 (default: 64, TP=1 and 2: 16; max 64 running).
-#   --port PORT           Rank-0 loopback HTTP port strictly bound to 127.0.0.1 (default: 8199).
+#   --port PORT           Rank-0 HTTP port, loopback by default (default: 8199).
 #   --vision              Enable native 1214 Vision on all ranks (zero-copy from rank0.ds41; default ON).
 #   --no-vision           Disable native 1214 Vision on all ranks (text-only; saves 211.3 MiB with 3 and 4 nodes).
 #   --vision-pack FILE    Optional external vision_1214.ds41 override on rank 0 (requires vision enabled).
@@ -48,7 +48,8 @@
 #   DS41_MAX_SLOTS        Concurrent+parked slots 1..128      (default: 64, TP=1 and 2: 16; max 64 running)
 #   DS41_KV_TOKENS        Aggregate KV tokens per rank, 1024..33554432 (default: 20971520, TP=3: 8388608, TP=1 and 2: 4194304)
 #   DS41_MAX_MODEL_LEN    Per-request context, 1024..1048576 and <= KV tokens (default: 1048576)
-#   DS41_PORT             Rank-0 loopback HTTP port on 127.0.0.1 (default: 8199)
+#   DS41_PORT             Rank-0 HTTP port (default: 8199)
+#   DS41_TP2_HTTP_IP      Optional RFC1918 rank-0 peer IP for a local TP2 head, trusted private links only
 #   DS41_MIN_FREE_MIB     MemAvailable floor in MiB (>= 3072, default 3072): preflight refuses to start below it and the
 #                         watchdog stops a server that stays below it. The engine keeps 512 MiB more.
 #   DS41_ENGRAM_SAFETY_FLOOR_MIB  Post-runtime Engram reserve (>= 3072, default 4096, TP=1 and 2: 3072)
@@ -73,7 +74,7 @@
 #                         TP=3 adds DS41_ENABLE_TP3=1, which the engine requires. TP=1 and 2 add
 #                         DS41_TP2_AVG_CAP=auto and DS41_TP2_CUDA_GRAPH=1 (docs/tuning.md).
 #
-# Security: rank 0 strictly binds its HTTP listener to 127.0.0.1:<DS41_PORT> (never 0.0.0.0);
+# Security: except with explicit DS41_TP2_HTTP_IP, rank 0 binds its HTTP listener to 127.0.0.1:<DS41_PORT> (never 0.0.0.0);
 # all other ranks bind no HTTP port. Never hardcode real hostnames, SSH keys, tokens, or secrets here.
 
 set -euo pipefail
@@ -465,6 +466,12 @@ validate_config() {
       DS41_ENGRAM_CACHE_MIB=*)
         [[ "${p#*=}" == auto ]] || { valid_uint "${p#*=}" && (( ${p#*=} <= 24576 )); } \
           || die "DS41_ENGRAM_CACHE_MIB must be auto or 0..24576" ;;
+      DS41_TP2_EXTRA_HEADROOM_MIB=*)
+        valid_uint "${p#*=}" && (( ${p#*=} <= 65536 )) || die "DS41_TP2_EXTRA_HEADROOM_MIB must be 0..65536"
+        if [[ "${p#*=}" != 0 ]]; then
+          [[ "$WORLD_SIZE" == 2 && " ${ENV_WORDS[*]} " == *" DS41_TP2_AVG_CAP=auto "* ]] ||
+            die "Extra headroom requires two ranks and auto expert sizing"
+        fi ;;
       DS41_TP2_AVG_CAP=*) # the engine reads any other text as its own fixed default
         [[ "${p#*=}" == auto ]] || { valid_uint "${p#*=}" && (( ${p#*=} >= 1 && ${p#*=} <= 384 )); } \
           || die "DS41_TP2_AVG_CAP must be auto or 1..384" ;;
@@ -670,6 +677,22 @@ if [[ "$CHECK_FW" == 1 ]]; then
 fi
 
 # ---------------------------------------------------------------------------------------------------------
+# Remote access is opt-in. Accept only the first private IPv4 peer on a local TP2 head.
+bind_flag=""
+bind_scope="loopback only"
+if [[ -n "${DS41_TP2_HTTP_IP:-}" ]]; then
+  [[ "$WORLD_SIZE" == 2 && "${HOSTS[0]}" == localhost && "$DS41_TP2_HTTP_IP" == "${DS41_PEERS%%:*}" ]] ||
+    die "DS41_TP2_HTTP_IP requires a local TP2 head and must equal its first peer IP"
+  [[ "$DS41_TP2_HTTP_IP" =~ ^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.) &&
+     "$DS41_TP2_HTTP_IP" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || die "Expected a private IPv4 address"
+  IFS=. read -r -a octets <<< "$DS41_TP2_HTTP_IP"
+  for octet in "${octets[@]}"; do
+    valid_uint "$octet" && (( octet <= 255 )) || die "Invalid IPv4 octet"
+  done
+  HTTP_BIND_HOST="$DS41_TP2_HTTP_IP"
+  bind_flag=--allow-remote-bind
+  bind_scope="private fabric"
+fi
 # Dry-run preview
 # ---------------------------------------------------------------------------------------------------------
 if [[ "$DRY_RUN" == 1 ]]; then
@@ -681,7 +704,7 @@ if [[ "$DRY_RUN" == 1 ]]; then
     echo "rank 0 HTTP bind: http://${HTTP_BIND_HOST}:${DS41_PORT} (loopback only; ${exec_str})"
     echo "transport: none (one rank, no RDMA peers/verbs)"
   else
-    echo "rank 0 HTTP bind: http://${HTTP_BIND_HOST}:${DS41_PORT} (loopback only; ranks 1..${LAST_RANK} bind no HTTP port)"
+    echo "rank 0 HTTP bind: http://${HTTP_BIND_HOST}:${DS41_PORT} (${bind_scope}; ranks 1..${LAST_RANK} bind no HTTP port)"
     echo "peers: ${DS41_PEERS} | verbs=${DS41_VERBS}"
   fi
   glp_preview=""
@@ -697,7 +720,7 @@ if [[ "$DRY_RUN" == 1 ]]; then
   fi
   for idx in $RANKS; do
     role_arg="--worker"
-    [[ "$idx" == 0 ]] && role_arg="--tokenizer ${DS41_TOKENIZER} --bind ${HTTP_BIND_HOST}:${DS41_PORT}"
+    [[ "$idx" == 0 ]] && role_arg="${bind_flag} --tokenizer ${DS41_TOKENIZER} --bind ${HTTP_BIND_HOST}:${DS41_PORT}"
     vis_arg=""
     if [[ "$DS41_VISION" == 1 ]]; then
       vis_arg=" --vision"
@@ -1135,6 +1158,7 @@ launch_rank() {
   local idx="$1"
   local args=()
   if [[ "$idx" == 0 ]]; then
+    if [[ -n "$bind_flag" ]]; then args+=("$bind_flag"); fi
     args+=(--bind "${HTTP_BIND_HOST}:${DS41_PORT}")
     if [[ "$DS41_GLP_DUAL_MODEL" == 1 ]]; then
       args+=(--glp-dual-model)
